@@ -18,28 +18,45 @@ try {
 	$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 	$backupPath = "$DestinationPath.bak-codex-$timestamp"
 
-	if (-not (Test-Path -LiteralPath $SourcePath)) {
+	if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
 		throw "Source file not found: $SourcePath"
 	}
 
-	if (-not (Test-Path -LiteralPath $DestinationPath)) {
-		throw "Destination file not found: $DestinationPath"
+	if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
+		throw "Destination path is a directory, expected a file path: $DestinationPath"
 	}
 
-	Copy-Item -LiteralPath $DestinationPath -Destination $backupPath -Force
+	$destinationDir = Split-Path -Path $DestinationPath -Parent
+	if (-not [string]::IsNullOrWhiteSpace($destinationDir) -and -not (Test-Path -LiteralPath $destinationDir -PathType Container)) {
+		throw "Destination directory not found: $destinationDir"
+	}
+
+	$backup = $null
+	if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+		Copy-Item -LiteralPath $DestinationPath -Destination $backupPath -Force
+		$backup = Get-Item -LiteralPath $backupPath
+	}
+
 	Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
 
 	$installed = Get-Item -LiteralPath $DestinationPath
-	$backup = Get-Item -LiteralPath $backupPath
 	$lines = @(
 		"OK",
 		"Installed=$($installed.FullName)",
 		"InstalledLength=$($installed.Length)",
-		"InstalledLastWriteTime=$($installed.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))",
-		"Backup=$($backup.FullName)",
-		"BackupLength=$($backup.Length)",
-		"BackupLastWriteTime=$($backup.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))"
+		"InstalledLastWriteTime=$($installed.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))"
 	)
+
+	if ($null -ne $backup) {
+		$lines += @(
+			"Backup=$($backup.FullName)",
+			"BackupLength=$($backup.Length)",
+			"BackupLastWriteTime=$($backup.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))"
+		)
+	}
+	else {
+		$lines += "Backup=None"
+	}
 
 	Set-Content -LiteralPath $LogPath -Value $lines -Encoding UTF8
 	Write-Output ($lines -join [Environment]::NewLine)
