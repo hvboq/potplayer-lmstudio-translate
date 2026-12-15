@@ -218,9 +218,190 @@ string GetOptionValue(string options, string name)
 	return value;
 }
 
+bool IsRedactionBoundary(string ch)
+{
+	return ch == " " || ch == "\t" || ch == "\r" || ch == "\n" || ch == "\"" || ch == "'" || ch == ";" || ch == "," || ch == "&" || ch == "?" || ch == "(" || ch == "[" || ch == "{" || ch == "<";
+}
+
+bool IsSecretDelimiter(string ch)
+{
+	return ch == " " || ch == "\t" || ch == "\r" || ch == "\n" || ch == "\"" || ch == "'" || ch == ";" || ch == "," || ch == "&" || ch == ")" || ch == "]" || ch == "}" || ch == ">";
+}
+
+bool IsAuthScheme(string tokenLower)
+{
+	return tokenLower == "bearer" || tokenLower == "basic" || tokenLower == "token" || tokenLower == "apikey" || tokenLower == "digest";
+}
+
+string RedactAfterPrefix(string text, string prefixLower, bool requireBoundary, bool preserveAuthScheme)
+{
+	string mask = "[REDACTED]";
+	int pos = 0;
+
+	while (pos < text.length())
+	{
+		string lower = text;
+		lower.MakeLower();
+		int idx = lower.find(prefixLower, pos);
+		if (idx < 0) break;
+
+		if (requireBoundary && idx > 0 && !IsRedactionBoundary(text.substr(idx - 1, 1)))
+		{
+			pos = idx + prefixLower.length();
+			continue;
+		}
+
+		int valueStart = idx + prefixLower.length();
+		while (valueStart < text.length())
+		{
+			string ch = text.substr(valueStart, 1);
+			if (ch == " " || ch == "\t") valueStart++;
+			else break;
+		}
+
+		if (preserveAuthScheme)
+		{
+			int schemeEnd = valueStart;
+			while (schemeEnd < text.length())
+			{
+				string ch = text.substr(schemeEnd, 1);
+				if (IsSecretDelimiter(ch)) break;
+				schemeEnd++;
+			}
+
+			if (schemeEnd > valueStart && schemeEnd < text.length())
+			{
+				string nextCh = text.substr(schemeEnd, 1);
+				if (nextCh == " " || nextCh == "\t")
+				{
+					string scheme = text.substr(valueStart, schemeEnd - valueStart);
+					scheme.MakeLower();
+					if (IsAuthScheme(scheme))
+					{
+						valueStart = schemeEnd;
+						while (valueStart < text.length())
+						{
+							string ch = text.substr(valueStart, 1);
+							if (ch == " " || ch == "\t") valueStart++;
+							else break;
+						}
+					}
+				}
+			}
+		}
+
+		if (valueStart + mask.length() <= text.length() && text.substr(valueStart, mask.length()) == mask)
+		{
+			pos = valueStart + mask.length();
+			continue;
+		}
+
+		int valueEnd = valueStart;
+		while (valueEnd < text.length())
+		{
+			string ch = text.substr(valueEnd, 1);
+			if (IsSecretDelimiter(ch)) break;
+			valueEnd++;
+		}
+
+		if (valueEnd > valueStart)
+		{
+			string tail = valueEnd < text.length() ? text.substr(valueEnd) : "";
+			text = text.substr(0, valueStart) + mask + tail;
+			pos = valueStart + mask.length();
+		}
+		else
+		{
+			pos = valueStart;
+		}
+	}
+
+	return text;
+}
+
+string RedactUrlUserInfo(string text)
+{
+	string mask = "[REDACTED]";
+	int pos = 0;
+
+	while (pos < text.length())
+	{
+		int schemeSep = text.find("://", pos);
+		if (schemeSep < 0) break;
+
+		int authorityStart = schemeSep + 3;
+		int authorityEnd = authorityStart;
+		while (authorityEnd < text.length())
+		{
+			string ch = text.substr(authorityEnd, 1);
+			if (ch == "/" || ch == "?" || ch == "#" || IsSecretDelimiter(ch)) break;
+			authorityEnd++;
+		}
+
+		string authority = text.substr(authorityStart, authorityEnd - authorityStart);
+		int atIdx = -1;
+		int searchPos = 0;
+		while (searchPos < authority.length())
+		{
+			int found = authority.find("@", searchPos);
+			if (found < 0) break;
+			atIdx = found;
+			searchPos = found + 1;
+		}
+
+		if (atIdx > 0)
+		{
+			int userInfoEnd = authorityStart + atIdx;
+			string userInfo = text.substr(authorityStart, atIdx);
+			if (userInfo != mask)
+			{
+				text = text.substr(0, authorityStart) + mask + text.substr(userInfoEnd);
+				pos = authorityStart + mask.length() + 1;
+				continue;
+			}
+		}
+
+		pos = authorityEnd;
+	}
+
+	return text;
+}
+
+string RedactSecrets(string message)
+{
+	if (message.empty()) return message;
+
+	if (!api_key.empty())
+	{
+		message.replace(api_key, "[REDACTED]");
+		string trimmedKey = api_key;
+		trimmedKey.replace("\r", "");
+		trimmedKey.replace("\n", "");
+		trimmedKey.Trim();
+		if (!trimmedKey.empty() && trimmedKey != api_key)
+		{
+			message.replace(trimmedKey, "[REDACTED]");
+		}
+	}
+
+	message = RedactUrlUserInfo(message);
+	message = RedactAfterPrefix(message, "authorization:", true, true);
+	message = RedactAfterPrefix(message, "proxy-authorization:", true, true);
+	message = RedactAfterPrefix(message, "bearer ", true, false);
+	message = RedactAfterPrefix(message, "bearer\t", true, false);
+	message = RedactAfterPrefix(message, "x-api-key:", true, false);
+	message = RedactAfterPrefix(message, "api-key:", true, false);
+	message = RedactAfterPrefix(message, "x-auth-token:", true, false);
+	message = RedactAfterPrefix(message, "api_key=", true, false);
+	message = RedactAfterPrefix(message, "apikey=", true, false);
+	message = RedactAfterPrefix(message, "key=", true, false);
+	message = RedactAfterPrefix(message, "token=", true, false);
+	return message;
+}
+
 string DebugReturn(string message)
 {
-	if (DebugMode) return "[LM Studio translator] " + message;
+	if (DebugMode) return "[LM Studio translator] " + RedactSecrets(message);
 	return "";
 }
 
@@ -503,7 +684,14 @@ string BuildSendHeader()
 {
 	string header = "Content-Type: application/json\r\n";
 	header += "accept: application/json\r\n";
-	if (!api_key.empty()) header += "Authorization: Bearer " + api_key + "\r\n";
+	if (!api_key.empty())
+	{
+		string sanitizedKey = api_key;
+		sanitizedKey.replace("\r", "");
+		sanitizedKey.replace("\n", "");
+		sanitizedKey.Trim();
+		if (!sanitizedKey.empty()) header += "Authorization: Bearer " + sanitizedKey + "\r\n";
+	}
 	return header;
 }
 
@@ -578,7 +766,7 @@ string BuildSystemPrompt(string langPrompt, bool retryMode)
 string BuildPostBody(string systemPrompt, string userText)
 {
 	string model = runtime_model;
-	string modelStr = model.empty() ? "" : "\"model\": \"" + model + "\",";
+	string modelStr = model.empty() ? "" : "\"model\": \"" + EscapeJson(model) + "\",";
 	string paramsStr = "\"temperature\": " + RequestTemperature + ",\"max_tokens\": " + RequestMaxTokens + ",\"top_p\": " + RequestTopP + ",\"frequency_penalty\": " + RequestFrequencyPenalty + ",\"presence_penalty\": " + RequestPresencePenalty + ",";
 	return "{" + modelStr + paramsStr + "\"messages\": [{ \"role\": \"system\", \"content\": \"" + EscapeJson(systemPrompt) + "\" },{ \"role\": \"user\", \"content\": \"" + EscapeJson(userText) + "\" }]}";
 }
