@@ -1237,6 +1237,24 @@ bool MissingProtectedToken(string text, array<string> &in protectedTokens)
 	return false;
 }
 
+bool HasInvalidProtectedTokens(string text, array<string> &in protectedTokens)
+{
+	if (!ProtectSubtitleMarkup) return false;
+
+	int searchStart = 0;
+	for (int i = 0, len = protectedTokens.size(); i < len; i++)
+	{
+		string token = protectedTokens[i];
+		int firstPos = text.find(token, 0);
+		if (firstPos < 0) return true;
+		if (firstPos < searchStart) return true;
+		if (text.find(token, firstPos + token.length()) >= 0) return true;
+		searchStart = firstPos + token.length();
+	}
+
+	return false;
+}
+
 bool HasTranslatableText(string requestText, array<string> &in protectedTokens)
 {
 	string probe = requestText;
@@ -1755,6 +1773,8 @@ string SendTranslationRequest(string url, string SendHeader, string systemPrompt
 		return "";
 	}
 
+	if (EnableRequestTimeout) HostIncTimeOut(GetEffectiveRequestTimeoutMs());
+
 	string endpoint = baseUrl + "v1/chat/completions";
 	string Post = BuildPostBody(systemPrompt, userText);
 	uintptr http = HostOpenHTTP(endpoint, GetEffectiveUserAgent(), SendHeader, Post, true);
@@ -1771,27 +1791,43 @@ string SendTranslationRequest(string url, string SendHeader, string systemPrompt
 	JsonReader Reader;
 	JsonValue Root;
 	string ret = "";
+	bool parsedObj = Reader.parse(json, Root) && Root.isObject();
+	bool isHttpError = (status > 0 && (status < 200 || status >= 300));
 
-	if (Reader.parse(json, Root) && Root.isObject())
+	if (isHttpError)
+	{
+		string error = parsedObj ? getErrorMessage(Root) : "";
+		if (parsedObj && error.empty())
+		{
+			JsonValue message = Root["message"];
+			if (message.isString()) error = message.asString();
+		}
+
+		if (!error.empty())
+		{
+			last_error = RedactSecrets("HTTP " + formatInt(status) + " API error: " + error);
+		}
+		else if (parsedObj)
+		{
+			last_error = "HTTP error " + formatInt(status) + ".";
+		}
+		else
+		{
+			last_error = "HTTP error " + formatInt(status) + " (non-JSON response).";
+		}
+	}
+	else if (parsedObj)
 	{
 		string error = getErrorMessage(Root);
 		if (!error.empty())
 		{
 			last_error = RedactSecrets("API error: " + error);
 		}
-		else if (status > 0 && (status < 200 || status >= 300))
-		{
-			last_error = "HTTP error status: " + formatInt(status);
-		}
 		else
 		{
 			ret = getChoiceContent(Root);
 			if (ret.empty()) last_error = "No translation content in response.";
 		}
-	}
-	else if (status > 0 && (status < 200 || status >= 300))
-	{
-		last_error = "HTTP error status " + formatInt(status) + " (non-JSON response).";
 	}
 	else
 	{
@@ -1994,6 +2030,7 @@ int GetQualityDefectScore(string raw, string cleaned, array<string> &in protecte
 
 	int score = 0;
 	if (MissingProtectedToken(cleaned, protectedTokens)) score += 50;
+	else if (HasInvalidProtectedTokens(cleaned, protectedTokens)) score += 30;
 	if (ContainsUrlEncodedToken(visibleRaw)) score += 10;
 	if (HasInstructionalWrapper(visibleRaw)) score += 10;
 	return score;
@@ -2026,8 +2063,6 @@ string Translate(string Text, string &in SrcLang, string &in DstLang)
 	{
 		return DebugReturn("API key is invalid. Re-enter a valid key without spaces or control characters.");
 	}
-
-	if (EnableRequestTimeout) HostIncTimeOut(GetEffectiveRequestTimeoutMs());
 
 	string safeSrcLang = SanitizeLangName(SrcLang);
 	string safeDstLang = SanitizeLangName(DstLang);
