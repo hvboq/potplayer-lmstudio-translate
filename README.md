@@ -101,11 +101,14 @@ Notes:
 
 - Leave `DefaultModel` empty to use the currently loaded LM Studio model.
 - Set `DefaultModel` or use `model=...` in the login options when your server requires a model name.
+- Server URLs must use `http://` or `https://` (`localhost`, IPv4, bracketed IPv6, and LAN hostnames are supported) without embedded credentials (`@`), query strings (`?`), fragments (`#`), backslashes, whitespace/control characters, or path traversal segments.
+- If an API key is provided, leading/trailing whitespace is trimmed and keys containing internal spaces or control characters are rejected.
+- Numeric sampling settings are strictly validated before JSON serialization (`RequestTemperature` `0.0`–`2.0`, `RequestMaxTokens` `1`–`1000000`, `RequestTopP` `0.0`–`1.0`, `RequestFrequencyPenalty` and `RequestPresencePenalty` `-2.0`–`2.0`); invalid values fall back to safe defaults.
 - `ProtectSubtitleMarkup` replaces tags such as `<i>`, `</font>`, and `{\\an8}` with temporary placeholders before translation, then restores them afterward.
-- `EnableQualityRetry` retries when output appears to include explanation wrappers, Markdown fences, URL-encoded tokens, or missing protected placeholders.
-- `EnableSubtitleCache` reuses translations for repeated subtitle lines with the same URL, model, source language, and target language.
-- Enable `DebugMode` only when troubleshooting. In debug mode, failures can be returned as visible diagnostic subtitle text.
-- Increase `RequestTimeoutMs` if your model is slow.
+- `EnableQualityRetry` retries when output appears to include explanation wrappers, Markdown fences, URL-encoded tokens, or missing protected placeholders (`MaxQualityRetries` is clamped to `0`–`5`).
+- `EnableSubtitleCache` reuses translations for repeated subtitle lines with the same URL, model, source language, and target language until logout or extension unload (`MaxCacheItems` is clamped to `0`–`4096`; `<= 0` disables caching). `OnFinalize()` clears cached translations and in-memory credentials on extension unload.
+- Enable `DebugMode` only when troubleshooting. In debug mode, failures can be returned as visible diagnostic subtitle text; active API keys, prefixed tokens (`sk-lm-`, `sk-or-`, `sk-proj-`), `Authorization` / `Proxy-Authorization` / `Bearer` credentials, URL userinfo, and secret headers/parameters/JSON fields are redacted as `[REDACTED]`.
+- Increase `RequestTimeoutMs` if your model is slow (positive values are clamped to `1000`–`300000` ms; `<= 0` defaults to `30000`).
 
 ## Build Release Zip
 

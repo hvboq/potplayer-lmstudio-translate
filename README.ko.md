@@ -94,11 +94,14 @@ int MaxCacheItems = 256;
 
 - `DefaultModel`을 비워두면 LM Studio에서 현재 로드된 모델을 사용합니다.
 - 서버가 모델명을 요구하면 `DefaultModel`을 설정하거나 로그인 옵션에 `model=...`을 입력하세요.
+- 서버 URL은 `http://` 또는 `https://`만 허용됩니다(`localhost`, IPv4, 대괄호 IPv6, LAN 호스트명 지원). 자격 증명(`@`), 쿼리 문자열(`?`), 프래그먼트(`#`), 백슬래시, 공백/제어 문자, 경로 탐색 세그먼트가 포함된 URL은 거부됩니다.
+- API key를 입력할 때 앞뒤 공백은 제거되며, 내부 공백이나 제어 문자가 포함된 키는 거부됩니다.
+- 숫자 샘플링 설정은 JSON 직렬화 전에 엄격하게 검증됩니다(`RequestTemperature` `0.0`–`2.0`, `RequestMaxTokens` `1`–`1000000`, `RequestTopP` `0.0`–`1.0`, `RequestFrequencyPenalty`·`RequestPresencePenalty` `-2.0`–`2.0`). 범위를 벗어나거나 잘못된 값은 안전한 기본값으로 대체됩니다.
 - `ProtectSubtitleMarkup`은 `<i>`, `</font>`, `{\\an8}` 같은 자막 태그를 임시 토큰으로 보호합니다.
-- `EnableQualityRetry`는 `%20`, 설명문, Markdown, 보호 토큰 누락 같은 이상 출력이 감지될 때 한 번 더 요청합니다.
-- `EnableSubtitleCache`는 같은 자막이 반복될 때 이전 번역을 재사용합니다.
-- `DebugMode`는 문제를 찾을 때만 켜세요. 실패 메시지가 자막으로 보일 수 있습니다.
-- 모델 응답이 느리지만 결국 성공한다면 `RequestTimeoutMs`를 늘려 보세요.
+- `EnableQualityRetry`는 `%20`, 설명문, Markdown, 보호 토큰 누락 같은 이상 출력이 감지될 때 다시 요청합니다(`MaxQualityRetries`는 `0`–`5` 범위로 제한).
+- `EnableSubtitleCache`는 같은 자막이 반복될 때 로그아웃 또는 확장 언로드 전까지 이전 번역을 재사용합니다(`MaxCacheItems`는 `0`–`4096` 범위로 제한되며 `<= 0`이면 캐시를 끕니다). 확장 언로드 시 `OnFinalize()`가 메모리 내 자격 증명과 캐시를 비웁니다.
+- `DebugMode`는 문제를 찾을 때만 켜세요. 실패 메시지가 자막으로 보일 수 있으며, 활성 API 키·접두사 토큰(`sk-lm-`, `sk-or-`, `sk-proj-`)·`Authorization` / `Proxy-Authorization` / `Bearer` 인증 정보·URL 사용자 정보·비밀 헤더/파라미터/JSON 필드는 `[REDACTED]`로 가립니다.
+- 모델 응답이 느리지만 결국 성공한다면 `RequestTimeoutMs`를 늘려 보세요(양수일 때 `1000`–`300000` ms 범위로 제한되며 `<= 0`이면 `30000`을 사용합니다).
 
 ## 릴리즈 zip 만들기
 
