@@ -4,11 +4,27 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+function Resolve-FileSystemPath {
+	param(
+		[string]$Path,
+		[string]$Name
+	)
+
+	[System.Management.Automation.ProviderInfo]$provider = $null
+	[System.Management.Automation.PSDriveInfo]$drive = $null
+	$resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+	if ($null -eq $provider -or $provider.Name -ne "FileSystem" -or [string]::IsNullOrWhiteSpace($resolved)) {
+		throw "$Name must resolve to a FileSystem path: $Path"
+	}
+
+	return $resolved
+}
+
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 	$OutputDir = Join-Path -Path $PSScriptRoot -ChildPath "dist"
 }
 else {
-	$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+	$OutputDir = Resolve-FileSystemPath -Path $OutputDir -Name "Output directory"
 }
 
 if (Test-Path -LiteralPath $OutputDir -PathType Leaf) {
@@ -17,6 +33,10 @@ if (Test-Path -LiteralPath $OutputDir -PathType Leaf) {
 
 $packageName = "potplayer-lmstudio-translate"
 $zipPath = Join-Path -Path $OutputDir -ChildPath "$packageName.zip"
+
+if (Test-Path -LiteralPath $zipPath -PathType Container) {
+	throw "Output zip path points to an existing directory: $zipPath"
+}
 
 $files = @(
 	(Join-Path -Path $PSScriptRoot -ChildPath "SubtitleTranslate - LM Studio.as"),
@@ -33,13 +53,17 @@ foreach ($file in $files) {
 }
 
 [System.IO.Directory]::CreateDirectory($OutputDir) | Out-Null
-Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
+	Remove-Item -LiteralPath $zipPath -Force
+}
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = $null
+$archiveCreated = $false
 try {
 	$archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+	$archiveCreated = $true
 	foreach ($file in $files) {
 		$entryName = [System.IO.Path]::GetFileName($file)
 		[System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file, $entryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
@@ -50,7 +74,9 @@ catch {
 		$archive.Dispose()
 		$archive = $null
 	}
-	Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+	if ($archiveCreated) {
+		Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+	}
 	throw
 }
 finally {

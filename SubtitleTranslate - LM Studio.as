@@ -1255,6 +1255,31 @@ bool HasInvalidProtectedTokens(string text, array<string> &in protectedTokens)
 	return false;
 }
 
+bool IsProtectedToken(string token, array<string> &in protectedTokens)
+{
+	for (int i = 0, len = protectedTokens.size(); i < len; i++)
+	{
+		if (protectedTokens[i] == token) return true;
+	}
+	return false;
+}
+
+bool HasUnexpectedProtectedToken(string text, string originalText, array<string> &in protectedTokens)
+{
+	if (!ProtectSubtitleMarkup) return false;
+
+	for (int i = 0, len = ProtectionTokens.size(); i < len; i++)
+	{
+		string token = ProtectionTokens[i];
+		if (text.find(token) >= 0 && !IsProtectedToken(token, protectedTokens) && originalText.find(token) < 0)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
 bool HasTranslatableText(string requestText, array<string> &in protectedTokens)
 {
 	string probe = requestText;
@@ -1664,7 +1689,7 @@ string getChoiceContent(JsonValue root)
 	if (root.isObject())
 	{
 		JsonValue choices = root["choices"];
-		if (choices.isArray() && choices.size() > 0)
+		if (choices.isArray())
 		{
 			for (int i = 0, len = choices.size(); i < len; i++)
 			{
@@ -1699,6 +1724,15 @@ string getChoiceContent(JsonValue root)
 	return findContent(root);
 }
 
+string ExtractNonEmptyJsonString(JsonValue node)
+{
+	if (!node.isString()) return "";
+	string value = node.asString();
+	string probe = value;
+	probe.Trim();
+	return probe.empty() ? "" : value;
+}
+
 string getErrorMessage(JsonValue root)
 {
 	if (root.isObject())
@@ -1706,21 +1740,38 @@ string getErrorMessage(JsonValue root)
 		JsonValue error = root["error"];
 		if (error.isObject())
 		{
-			JsonValue message = error["message"];
-			if (message.isString()) return message.asString();
-			JsonValue detail = error["detail"];
-			if (detail.isString()) return detail.asString();
+			string message = ExtractNonEmptyJsonString(error["message"]);
+			if (!message.empty()) return message;
+			string detail = ExtractNonEmptyJsonString(error["detail"]);
+			if (!detail.empty()) return detail;
 		}
-		else if (error.isString())
+		else
 		{
-			return error.asString();
+			string errorStr = ExtractNonEmptyJsonString(error);
+			if (!errorStr.empty()) return errorStr;
 		}
 
 		JsonValue choices = root["choices"];
 		if (!choices.isArray())
 		{
-			JsonValue detail = root["detail"];
-			if (detail.isString()) return detail.asString();
+			JsonValue detailNode = root["detail"];
+			string detail = ExtractNonEmptyJsonString(detailNode);
+			if (!detail.empty()) return detail;
+
+			if (detailNode.isArray() && detailNode.size() > 0)
+			{
+				JsonValue first = detailNode[0];
+				if (first.isObject())
+				{
+					string firstMsg = ExtractNonEmptyJsonString(first["msg"]);
+					if (!firstMsg.empty()) return firstMsg;
+				}
+				else
+				{
+					string firstStr = ExtractNonEmptyJsonString(first);
+					if (!firstStr.empty()) return firstStr;
+				}
+			}
 		}
 	}
 	return "";
@@ -1788,6 +1839,11 @@ string SendTranslationRequest(string url, string SendHeader, string systemPrompt
 	int status = HostGetStatusHTTP(http);
 	HostCloseHTTP(http);
 
+	if (json.length() >= 3 && json.substr(0, 3) == "\xEF\xBB\xBF")
+	{
+		json = json.substr(3);
+	}
+
 	JsonReader Reader;
 	JsonValue Root;
 	string ret = "";
@@ -1799,8 +1855,7 @@ string SendTranslationRequest(string url, string SendHeader, string systemPrompt
 		string error = parsedObj ? getErrorMessage(Root) : "";
 		if (parsedObj && error.empty())
 		{
-			JsonValue message = Root["message"];
-			if (message.isString()) error = message.asString();
+			error = ExtractNonEmptyJsonString(Root["message"]);
 		}
 
 		if (!error.empty())
@@ -1979,6 +2034,7 @@ string StripMarkdownCodeFence(string text)
 string CleanTranslatedText(string ret)
 {
 	ret = StripThinkingBlocks(ret);
+	ret = DecodeCommonUrlEscapes(ret);
 	ret.replace("<br>", "\n");
 	ret.replace("<BR>", "\n");
 	ret.replace("<br/>", "\n");
@@ -1986,11 +2042,15 @@ string CleanTranslatedText(string ret)
 	ret.replace("<br />", "\n");
 	ret.replace("<BR />", "\n");
 	ret.replace("<br  />", "\n");
-	ret = DecodeCommonUrlEscapes(ret);
 	ret.replace("\r\n", "\n");
 	ret.replace("\r", "\n");
-	ret = StripInstructionalPrefix(ret);
-	ret = StripMarkdownCodeFence(ret);
+	for (int i = 0; i < 4; i++)
+	{
+		string prev = ret;
+		ret = StripInstructionalPrefix(ret);
+		ret = StripMarkdownCodeFence(ret);
+		if (ret == prev) break;
+	}
 	while (ret.find("\n\n") >= 0) ret.replace("\n\n", "\n");
 	ret.Trim();
 	return ret;
@@ -2018,7 +2078,7 @@ bool HasInstructionalWrapper(string text)
 	return false;
 }
 
-int GetQualityDefectScore(string raw, string cleaned, array<string> &in protectedTokens)
+int GetQualityDefectScore(string raw, string cleaned, string originalText, array<string> &in protectedTokens)
 {
 	if (raw.empty()) return 100;
 
@@ -2031,17 +2091,18 @@ int GetQualityDefectScore(string raw, string cleaned, array<string> &in protecte
 	int score = 0;
 	if (MissingProtectedToken(cleaned, protectedTokens)) score += 50;
 	else if (HasInvalidProtectedTokens(cleaned, protectedTokens)) score += 30;
+	if (HasUnexpectedProtectedToken(cleaned, originalText, protectedTokens)) score += 30;
 	if (ContainsUrlEncodedToken(visibleRaw)) score += 10;
 	if (HasInstructionalWrapper(visibleRaw)) score += 10;
 	return score;
 }
 
-bool NeedsQualityRetry(string raw, string cleaned, array<string> &in protectedTokens)
+bool NeedsQualityRetry(string raw, string cleaned, string originalText, array<string> &in protectedTokens)
 {
 	if (!EnableQualityRetry || GetEffectiveMaxQualityRetries() <= 0) return false;
 	if (raw.empty()) return false;
 
-	return GetQualityDefectScore(raw, cleaned, protectedTokens) > 0;
+	return GetQualityDefectScore(raw, cleaned, originalText, protectedTokens) > 0;
 }
 
 string Translate(string Text, string &in SrcLang, string &in DstLang)
@@ -2055,13 +2116,25 @@ string Translate(string Text, string &in SrcLang, string &in DstLang)
 	string url = NormalizeBaseUrl(http_url);
 	if (url.empty())
 	{
-		return DebugReturn("Server URL is invalid. Use an http:// or https:// URL without credentials, query strings, or fragments.");
+		string debugMsg = DebugReturn("Server URL is invalid. Use an http:// or https:// URL without credentials, query strings, or fragments.");
+		if (!debugMsg.empty())
+		{
+			SrcLang = "UTF8";
+			DstLang = "UTF8";
+		}
+		return debugMsg;
 	}
 
 	string SendHeader = BuildSendHeader();
 	if (SendHeader.empty())
 	{
-		return DebugReturn("API key is invalid. Re-enter a valid key without spaces or control characters.");
+		string debugMsg = DebugReturn("API key is invalid. Re-enter a valid key without spaces or control characters.");
+		if (!debugMsg.empty())
+		{
+			SrcLang = "UTF8";
+			DstLang = "UTF8";
+		}
+		return debugMsg;
 	}
 
 	string safeSrcLang = SanitizeLangName(SrcLang);
@@ -2090,9 +2163,9 @@ string Translate(string Text, string &in SrcLang, string &in DstLang)
 	string raw = SendTranslationRequest(url, SendHeader, BuildSystemPrompt(langPrompt, false), requestText);
 	string ret = raw.empty() ? "" : CleanTranslatedText(raw);
 
-	if (NeedsQualityRetry(raw, ret, protectedTokens))
+	if (NeedsQualityRetry(raw, ret, Text, protectedTokens))
 	{
-		int bestScore = GetQualityDefectScore(raw, ret, protectedTokens);
+		int bestScore = GetQualityDefectScore(raw, ret, Text, protectedTokens);
 		int maxRetries = GetEffectiveMaxQualityRetries();
 
 		for (int i = 0; i < maxRetries; i++)
@@ -2102,7 +2175,7 @@ string Translate(string Text, string &in SrcLang, string &in DstLang)
 
 			if (!retryRet.empty())
 			{
-				int retryScore = GetQualityDefectScore(retryRaw, retryRet, protectedTokens);
+				int retryScore = GetQualityDefectScore(retryRaw, retryRet, Text, protectedTokens);
 				if (ret.empty() || retryScore < bestScore)
 				{
 					raw = retryRaw;
@@ -2118,6 +2191,11 @@ string Translate(string Text, string &in SrcLang, string &in DstLang)
 	{
 		if (last_error.empty()) last_error = "No translation content in response.";
 		ret = DebugReturn(last_error);
+		if (!ret.empty())
+		{
+			SrcLang = "UTF8";
+			DstLang = "UTF8";
+		}
 	}
 	else
 	{
